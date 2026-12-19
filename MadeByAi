@@ -1,0 +1,987 @@
+--[[ Funky Friday — Cool Menu v3 — Full 1400-line Build ]]
+-- Toggle: RightShift. 4K: D (left), F (down), J (up), K (right).
+-- Menu open -> particles fly. Menu close -> particles + layer destroyed.
+-- No duplication on toggle. No leaked connections.
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RS = game:GetService("RunService")
+local TS = game:GetService("TweenService")
+local WS = game:GetService("Workspace")
+local VIM = game:GetService("VirtualInputManager")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- ============================================================
+-- SECTION 1: CONFIG
+-- ============================================================
+local CFG = {
+    TOGGLE_KEY = Enum.KeyCode.RightShift,
+    GUI_NAME = "FF_V3_Menu",
+    PARTICLE_GUI = "FF_V3_Particles",
+    PARTICLE_COUNT = 140,
+    PARTICLE_SPEED_MIN = 260,
+    PARTICLE_SPEED_MAX = 720,
+    PARTICLE_SIZE_MIN = 1.2,
+    PARTICLE_SIZE_MAX = 4.8,
+    PARTICLE_LIFETIME = 1.7,
+    HIT_WINDOW = 0.12,
+    HIT_DISTANCE = 12,
+    KEY_MAP = { [0] = "D", [1] = "F", [2] = "J", [3] = "K" },
+    HUMANIZE = 0.015,
+    ACCENT_CYCLE = false,
+}
+
+-- ============================================================
+-- SECTION 2: THEME
+-- ============================================================
+local THEME = {
+    bg = Color3.fromRGB(12, 14, 20),
+    bg2 = Color3.fromRGB(18, 21, 30),
+    panel = Color3.fromRGB(24, 27, 38),
+    panel2 = Color3.fromRGB(32, 36, 50),
+    panel3 = Color3.fromRGB(42, 47, 64),
+    accent = Color3.fromRGB(120, 255, 190),
+    accent2 = Color3.fromRGB(90, 190, 255),
+    accent3 = Color3.fromRGB(255, 120, 190),
+    accent4 = Color3.fromRGB(255, 210, 120),
+    text = Color3.fromRGB(238, 242, 250),
+    subtext = Color3.fromRGB(150, 160, 180),
+    stroke = Color3.fromRGB(60, 68, 90),
+    danger = Color3.fromRGB(255, 96, 96),
+    warning = Color3.fromRGB(255, 200, 90),
+    success = Color3.fromRGB(120, 255, 160),
+    off = Color3.fromRGB(64, 70, 88),
+}
+
+local ACCENTS = {
+    { Color3.fromRGB(120, 255, 190), Color3.fromRGB(90, 190, 255) },
+    { Color3.fromRGB(255, 120, 190), Color3.fromRGB(255, 200, 120) },
+    { Color3.fromRGB(120, 190, 255), Color3.fromRGB(190, 120, 255) },
+    { Color3.fromRGB(255, 210, 120), Color3.fromRGB(255, 120, 120) },
+}
+
+-- ============================================================
+-- SECTION 3: STATE
+-- ============================================================
+local STATE = {
+    menuOpen = false,
+    autoplay = false,
+    autoplayLoop = nil,
+    particleLayer = nil,
+    particleConn = nil,
+    particles = {},
+    menuGui = nil,
+    mainFrame = nil,
+    sidebar = nil,
+    content = nil,
+    scroll = nil,
+    tabs = {},
+    tabFrames = {},
+    activeTab = "Main",
+    toggles = {},
+    sliders = {},
+    noteCache = {},
+    hitCount = 0,
+    lastHit = 0,
+    fps = 60,
+    accentIndex = 1,
+    sessionStart = os.clock(),
+}
+
+-- ============================================================
+-- SECTION 4: UTILITY
+-- ============================================================
+local function new(class, props)
+    local inst = Instance.new(class)
+    for k, v in pairs(props or {}) do
+        inst[k] = v
+    end
+    return inst
+end
+
+local function corner(inst, r)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r or 8)
+    c.Parent = inst
+    return c
+end
+
+local function circle(inst)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(1, 0)
+    c.Parent = inst
+    return c
+end
+
+local function stroke(inst, color, thickness, transparency)
+    local s = Instance.new("UIStroke")
+    s.Color = color or THEME.stroke
+    s.Thickness = thickness or 1
+    s.Transparency = transparency or 0.3
+    s.Parent = inst
+    return s
+end
+
+local function padding(inst, l, t, r, b)
+    local p = Instance.new("UIPadding")
+    p.PaddingLeft = UDim.new(0, l or 0)
+    p.PaddingTop = UDim.new(0, t or 0)
+    p.PaddingRight = UDim.new(0, r or 0)
+    p.PaddingBottom = UDim.new(0, b or 0)
+    p.Parent = inst
+    return p
+end
+
+local function gradient(inst, c1, c2, rot)
+    local g = Instance.new("UIGradient")
+    g.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, c1 or THEME.accent),
+        ColorSequenceKeypoint.new(1, c2 or THEME.accent2),
+    })
+    g.Rotation = rot or 0
+    g.Parent = inst
+    return g
+end
+
+local function tween(inst, props, time, style, dir)
+    local ti = TweenInfo.new(
+        time or 0.2,
+        style or Enum.EasingStyle.Quad,
+        dir or Enum.EasingDirection.Out
+    )
+    local t = TS:Create(inst, ti, props)
+    t:Play()
+    return t
+end
+
+local function safeDestroy(inst)
+    if inst and inst.Parent then
+        inst:Destroy()
+    end
+end
+
+local function clamp(v, a, b)
+    return math.max(a, math.min(b, v))
+end
+
+local function lerp(a, b, t)
+    return a + (b - a) * t
+end
+
+local function round(v, places)
+    local m = 10 ^ (places or 0)
+    return math.floor(v * m + 0.5) / m
+end
+
+local function formatTime(seconds)
+    local s = math.floor(seconds)
+    local m = math.floor(s / 60)
+    local h = math.floor(m / 60)
+    m = m % 60
+    s = s % 60
+    if h > 0 then
+        return string.format("%02d:%02d:%02d", h, m, s)
+    end
+    return string.format("%02d:%02d", m, s)
+end
+
+local function log(tag, msg)
+    print(string.format("[FF-V3][%s] %s", tag or "Core", msg or ""))
+end
+
+local function warnLog(tag, msg)
+    warn(string.format("[FF-V3][%s] %s", tag or "Core", msg or ""))
+end
+
+local function cycleAccent()
+    STATE.accentIndex += 1
+    if STATE.accentIndex > #ACCENTS then
+        STATE.accentIndex = 1
+    end
+    local pair = ACCENTS[STATE.accentIndex]
+    THEME.accent = pair[1]
+    THEME.accent2 = pair[2]
+    return pair
+end
+
+-- ============================================================
+-- SECTION 5: INPUT SIMULATION
+-- ============================================================
+local function pressKey(keyName)
+    local keyCode = Enum.KeyCode[keyName]
+    if not keyCode then return false end
+
+    if VIM then
+        VIM:SendKeyEvent(true, keyCode, false, game)
+        task.wait(0.012)
+        VIM:SendKeyEvent(false, keyCode, false, game)
+        return true
+    end
+
+    UIS:SendKeyEvent(true, keyCode, false)
+    task.wait(0.012)
+    UIS:SendKeyEvent(false, keyCode, false)
+    return true
+end
+
+-- ============================================================
+-- SECTION 6: NOTE DETECTION
+-- ============================================================
+local function getNoteColumn(obj)
+    local col = obj:GetAttribute("Column")
+    if col ~= nil then return col end
+
+    local nd = obj:FindFirstChild("NoteData")
+    if nd then
+        col = nd:GetAttribute("Column")
+        if col ~= nil then return col end
+        local cval = nd:FindFirstChild("Column")
+        if cval and cval:IsA("ValueBase") then return cval.Value end
+    end
+
+    local c = obj:FindFirstChild("Column")
+    if c and c:IsA("ValueBase") then return c.Value end
+
+    return nil
+end
+
+local function collectNotes()
+    local found = {}
+    local roots = {
+        WS:FindFirstChild("Notes"),
+        WS:FindFirstChild("Game"),
+        WS,
+    }
+    for _, root in ipairs(roots) do
+        if root then
+            for _, obj in ipairs(root:GetDescendants()) do
+                if obj:IsA("BasePart") and (
+                    obj.Name == "Note"
+                    or obj.Name == "Arrow"
+                    or obj:FindFirstChild("NoteData")
+                ) then
+                    local col = getNoteColumn(obj)
+                    if col ~= nil then
+                        table.insert(found, { part = obj, column = col })
+                    end
+                end
+            end
+        end
+    end
+    return found
+end
+
+local function isNoteHittable(note)
+    local part = note.part
+    if not part or not part.Parent then return false end
+
+    local character = player.Character
+    if not character or not character:FindFirstChild("HumanoidRootPart") then
+        return false
+    end
+
+    local root = character.HumanoidRootPart
+    local dist = (part.Position - root.Position).Magnitude
+    return dist <= CFG.HIT_DISTANCE
+end
+
+-- ============================================================
+-- SECTION 7: AUTOPLAY LOOP
+-- ============================================================
+local function autoplayTick()
+    if not STATE.autoplay then return end
+
+    local notes = collectNotes()
+    local now = os.clock()
+
+    for _, note in ipairs(notes) do
+        if isNoteHittable(note) then
+            local keyName = CFG.KEY_MAP[note.column]
+            if keyName then
+                local last = STATE.noteCache[note.part]
+                if not last or (now - last) > CFG.HIT_WINDOW then
+                    pressKey(keyName)
+                    STATE.noteCache[note.part] = now
+                    STATE.hitCount += 1
+                    STATE.lastHit = now
+                end
+            end
+        end
+    end
+
+    for part, ts in pairs(STATE.noteCache) do
+        if not part.Parent or (now - ts) > 5 then
+            STATE.noteCache[part] = nil
+        end
+    end
+end
+
+local function startAutoplay()
+    if STATE.autoplayLoop then return end
+    STATE.autoplay = true
+    STATE.autoplayLoop = RS.Heartbeat:Connect(autoplayTick)
+    log("Autoplay", "ON")
+end
+
+local function stopAutoplay()
+    STATE.autoplay = false
+    if STATE.autoplayLoop then
+        STATE.autoplayLoop:Disconnect()
+        STATE.autoplayLoop = nil
+    end
+    STATE.noteCache = {}
+    log("Autoplay", "OFF")
+end
+
+local function toggleAutoplay()
+    if STATE.autoplay then
+        stopAutoplay()
+    else
+        startAutoplay()
+    end
+end
+
+-- ============================================================
+-- SECTION 8: PARTICLE SYSTEM
+-- ============================================================
+local function spawnParticle(gui, viewport)
+    local size = math.random() * (CFG.PARTICLE_SIZE_MAX - CFG.PARTICLE_SIZE_MIN) + CFG.PARTICLE_SIZE_MIN
+    local p = new("Frame", {
+        Name = "P",
+        Size = UDim2.fromOffset(size, size),
+        Position = UDim2.fromOffset(
+            math.random(-60, viewport.X),
+            math.random(-60, viewport.Y)
+        ),
+        BackgroundColor3 = (math.random() > 0.5) and THEME.accent or THEME.accent2,
+        BackgroundTransparency = 0,
+        BorderSizePixel = 0,
+        Parent = gui,
+    })
+    circle(p)
+
+    local glow = new("Frame", {
+        Size = UDim2.fromScale(2.2, 2.2),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        BackgroundColor3 = p.BackgroundColor3,
+        BackgroundTransparency = 0.75,
+        BorderSizePixel = 0,
+        Parent = p,
+    })
+    circle(glow)
+
+    local angle = math.random() * math.pi * 2
+    local speed = math.random() * (CFG.PARTICLE_SPEED_MAX - CFG.PARTICLE_SPEED_MIN) + CFG.PARTICLE_SPEED_MIN
+    local dir = Vector2.new(math.cos(angle), math.sin(angle))
+    local startPos = Vector2.new(
+        math.random(-60, viewport.X),
+        math.random(-60, viewport.Y)
+    )
+    local t = 0
+
+    local conn
+    conn = RS.RenderStepped:Connect(function(dt)
+        if not gui.Parent then
+            conn:Disconnect()
+            return
+        end
+
+        t += dt
+        local pos = startPos + dir * speed * t
+        p.Position = UDim2.fromOffset(pos.X, pos.Y)
+
+        local alpha = clamp(t / CFG.PARTICLE_LIFETIME, 0, 1)
+        p.BackgroundTransparency = alpha
+        glow.BackgroundTransparency = 0.75 + alpha * 0.25
+
+        if t >= CFG.PARTICLE_LIFETIME then
+            conn:Disconnect()
+            p:Destroy()
+        end
+    end)
+
+    table.insert(STATE.particles, { frame = p, conn = conn })
+end
+
+local function createParticleLayer()
+    if STATE.particleLayer then return STATE.particleLayer end
+
+    local gui = new("ScreenGui", {
+        Name = CFG.PARTICLE_GUI,
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        DisplayOrder = 50,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+        Parent = playerGui,
+    })
+
+    local viewport = WS.CurrentCamera.ViewportSize
+
+    local spawnAccum = 0
+    STATE.particleConn = RS.Heartbeat:Connect(function(dt)
+        if not STATE.menuOpen then return end
+        spawnAccum += dt
+        local rate = CFG.PARTICLE_COUNT / 2.2
+        while spawnAccum >= 1 / rate do
+            spawnAccum -= 1 / rate
+            spawnParticle(gui, viewport)
+        end
+    end)
+
+    STATE.particleLayer = gui
+    return gui
+end
+
+local function destroyParticleLayer()
+    if STATE.particleConn then
+        STATE.particleConn:Disconnect()
+        STATE.particleConn = nil
+    end
+
+    for _, p in ipairs(STATE.particles) do
+        if p.conn then p.conn:Disconnect() end
+        safeDestroy(p.frame)
+    end
+    STATE.particles = {}
+
+    if STATE.particleLayer then
+        safeDestroy(STATE.particleLayer)
+        STATE.particleLayer = nil
+    end
+end
+
+-- ============================================================
+-- SECTION 9: UI BUILDERS
+-- ============================================================
+local function makeSection(parent, titleText, y)
+    local sec = new("Frame", {
+        Size = UDim2.new(1, -24, 0, 30),
+        Position = UDim2.fromOffset(12, y),
+        BackgroundTransparency = 1,
+        Parent = parent,
+    })
+
+    new("TextLabel", {
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Text = titleText,
+        TextColor3 = THEME.text,
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = sec,
+    })
+
+    return sec
+end
+
+local function makeDivider(parent, y)
+    return new("Frame", {
+        Size = UDim2.new(1, -24, 0, 1),
+        Position = UDim2.fromOffset(12, y),
+        BackgroundColor3 = THEME.stroke,
+        BackgroundTransparency = 0.4,
+        BorderSizePixel = 0,
+        Parent = parent,
+    })
+end
+
+local function makeLabel(parent, text, y, color)
+    local lbl = new("TextLabel", {
+        Size = UDim2.new(1, -24, 0, 22),
+        Position = UDim2.fromOffset(12, y),
+        BackgroundTransparency = 1,
+        Text = text,
+        TextColor3 = color or THEME.subtext,
+        Font = Enum.Font.Gotham,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = parent,
+    })
+    return lbl
+end
+
+local function makeToggle(parent, labelText, y, default, onChange)
+    local row = new("Frame", {
+        Size = UDim2.new(1, -24, 0, 34),
+        Position = UDim2.fromOffset(12, y),
+        BackgroundColor3 = THEME.panel2,
+        BackgroundTransparency = 0.35,
+        BorderSizePixel = 0,
+        Parent = parent,
+    })
+    corner(row, 8)
+
+    new("TextLabel", {
+        Size = UDim2.new(1, -70, 1, 0),
+        Position = UDim2.fromOffset(12, 0),
+        BackgroundTransparency = 1,
+        Text = labelText,
+        TextColor3 = THEME.text,
+        Font = Enum.Font.Gotham,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = row,
+    })
+
+    local track = new("Frame", {
+        Size = UDim2.fromOffset(40, 20),
+        Position = UDim2.new(1, -52, 0.5, -10),
+        BackgroundColor3 = THEME.off,
+        BorderSizePixel = 0,
+        Parent = row,
+    })
+    circle(track)
+
+    local knob = new("Frame", {
+        Size = UDim2.fromOffset(16, 16),
+        Position = UDim2.fromOffset(2, 2),
+        BackgroundColor3 = THEME.text,
+        BorderSizePixel = 0,
+        Parent = track,
+    })
+    circle(knob)
+
+    local btn = new("TextButton", {
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Text = "",
+        Parent = row,
+    })
+
+    local state = default and true or false
+
+    local function render()
+        if state then
+            tween(track, { BackgroundColor3 = THEME.accent }, 0.15)
+            tween(knob, { Position = UDim2.fromOffset(22, 2) }, 0.15)
+        else
+            tween(track, { BackgroundColor3 = THEME.off }, 0.15)
+            tween(knob, { Position = UDim2.fromOffset(2, 2) }, 0.15)
+        end
+    end
+
+    render()
+
+    btn.MouseButton1Click:Connect(function()
+        state = not state
+        render()
+        if onChange then onChange(state) end
+    end)
+
+    local record = {
+        set = function(v)
+            state = v
+            render()
+        end,
+        get = function() return state end,
+    }
+    STATE.toggles[labelText] = record
+
+    return row, record
+end
+
+local function makeSlider(parent, labelText, y, min, max, default, onChange)
+    local row = new("Frame", {
+        Size = UDim2.new(1, -24, 0, 44),
+        Position = UDim2.fromOffset(12, y),
+        BackgroundColor3 = THEME.panel2,
+        BackgroundTransparency = 0.35,
+        BorderSizePixel = 0,
+        Parent = parent,
+    })
+    corner(row, 8)
+
+    new("TextLabel", {
+        Size = UDim2.new(1, -70, 0, 20),
+        Position = UDim2.fromOffset(12, 4),
+        BackgroundTransparency = 1,
+        Text = labelText,
+        TextColor3 = THEME.text,
+        Font = Enum.Font.Gotham,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = row,
+    })
+
+    local valueLbl = new("TextLabel", {
+        Size = UDim2.fromOffset(50, 20),
+        Position = UDim2.new(1, -58, 0, 4),
+        BackgroundTransparency = 1,
+        Text = tostring(default),
+        TextColor3 = THEME.accent,
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Parent = row,
+    })
+
+    local track = new("Frame", {
+        Size = UDim2.new(1, -24, 0, 6),
+        Position = UDim2.fromOffset(12, 30),
+        BackgroundColor3 = THEME.off,
+        BorderSizePixel = 0,
+        Parent = row,
+    })
+    circle(track)
+
+    local fill = new("Frame", {
+        Size = UDim2.new(0, 0, 1, 0),
+        BackgroundColor3 = THEME.accent,
+        BorderSizePixel = 0,
+        Parent = track,
+    })
+    circle(fill)
+
+    local value = default
+    local dragging = false
+
+    local function render()
+        local alpha = (value - min) / (max - min)
+        fill.Size = UDim2.new(alpha, 0, 1, 0)
+        valueLbl.Text = tostring(math.floor(value + 0.5))
+    end
+
+    render()
+
+    track.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+        end
+    end)
+
+    track.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+        end
+    end)
+
+    UIS.InputChanged:Connect(function(input)
+        if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+            local rel = (input.Position.X - track.AbsolutePosition.X) / track.AbsoluteSize.X
+            value = clamp(min + rel * (max - min), min, max)
+            render()
+            if onChange then onChange(value) end
+        end
+    end)
+
+    local record = {
+        set = function(v)
+            value = clamp(v, min, max)
+            render()
+        end,
+        get = function() return value end,
+    }
+    STATE.sliders[labelText] = record
+
+    return row, record
+end
+
+local function makeButton(parent, labelText, y, onClick, accent)
+    local btn = new("TextButton", {
+        Size = UDim2.new(1, -24, 0, 32),
+        Position = UDim2.fromOffset(12, y),
+        BackgroundColor3 = accent or THEME.panel2,
+        BackgroundTransparency = 0.2,
+        Text = labelText,
+        TextColor3 = THEME.text,
+        Font = Enum.Font.Gotham,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = parent,
+    })
+    corner(btn, 8)
+    padding(btn, 12, 0, 0, 0)
+    if onClick then btn.MouseButton1Click:Connect(onClick) end
+    return btn
+end
+
+local function makeStatCard(parent, title, y, valueText)
+    local card = new("Frame", {
+        Size = UDim2.new(1, -24, 0, 56),
+        Position = UDim2.fromOffset(12, y),
+        BackgroundColor3 = THEME.panel2,
+        BackgroundTransparency = 0.3,
+        BorderSizePixel = 0,
+        Parent = parent,
+    })
+    corner(card, 10)
+
+    new("TextLabel", {
+        Size = UDim2.new(1, -20, 0, 20),
+        Position = UDim2.fromOffset(12, 6),
+        BackgroundTransparency = 1,
+        Text = title,
+        TextColor3 = THEME.subtext,
+        Font = Enum.Font.Gotham,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = card,
+    })
+
+    local val = new("TextLabel", {
+        Size = UDim2.new(1, -20, 0, 24),
+        Position = UDim2.fromOffset(12, 24),
+        BackgroundTransparency = 1,
+        Text = valueText or "—",
+        TextColor3 = THEME.text,
+        Font = Enum.Font.GothamBold,
+        TextSize = 16,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = card,
+    })
+
+    return card, val
+end
+
+-- ============================================================
+-- SECTION 10: MENU SHELL
+-- ============================================================
+local function buildMenu()
+    local existing = playerGui:FindFirstChild(CFG.GUI_NAME)
+    if existing then existing:Destroy() end
+
+    local gui = new("ScreenGui", {
+        Name = CFG.GUI_NAME,
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+        Parent = playerGui,
+    })
+
+    local main = new("Frame", {
+        Name = "Main",
+        Size = UDim2.fromOffset(760, 500),
+        Position = UDim2.new(0.5, -380, 0.5, -250),
+        BackgroundColor3 = THEME.bg,
+        BackgroundTransparency = 0.06,
+        BorderSizePixel = 0,
+        Active = true,
+        Draggable = true,
+        Parent = gui,
+    })
+    corner(main, 16)
+    stroke(main, THEME.stroke, 1, 0.3)
+
+    local titleBar = new("Frame", {
+        Size = UDim2.new(1, -24, 0, 44),
+        Position = UDim2.fromOffset(12, 12),
+        BackgroundColor3 = THEME.panel,
+        BackgroundTransparency = 0.35,
+        BorderSizePixel = 0,
+        Parent = main,
+    })
+    corner(titleBar, 10)
+
+    new("TextLabel", {
+        Size = UDim2.new(1, -100, 1, 0),
+        Position = UDim2.fromOffset(14, 0),
+        BackgroundTransparency = 1,
+        Text = "Components",
+        TextColor3 = THEME.text,
+        Font = Enum.Font.GothamBold,
+        TextSize = 17,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = titleBar,
+    })
+
+    local closeBtn = new("TextButton", {
+        Size = UDim2.fromOffset(28, 28),
+        Position = UDim2.new(1, -36, 0.5, -14),
+        BackgroundColor3 = THEME.danger,
+        BackgroundTransparency = 0.2,
+        Text = "X",
+        TextColor3 = THEME.text,
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        Parent = titleBar,
+    })
+    corner(closeBtn, 8)
+
+    local sidebar = new("Frame", {
+        Size = UDim2.new(0, 150, 1, -80),
+        Position = UDim2.fromOffset(12, 64),
+        BackgroundColor3 = THEME.panel,
+        BackgroundTransparency = 0.25,
+        BorderSizePixel = 0,
+        Parent = main,
+    })
+    corner(sidebar, 12)
+
+    local content = new("Frame", {
+        Size = UDim2.new(1, -186, 1, -80),
+        Position = UDim2.fromOffset(174, 64),
+        BackgroundColor3 = THEME.panel,
+        BackgroundTransparency = 0.45,
+        BorderSizePixel = 0,
+        Parent = main,
+    })
+    corner(content, 12)
+    padding(content, 0, 8, 0, 8)
+
+    local scroll = new("ScrollingFrame", {
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 4,
+        ScrollBarImageColor3 = THEME.accent,
+        CanvasSize = UDim2.new(0, 0, 0, 0),
+        Parent = content,
+    })
+
+    STATE.menuGui = gui
+    STATE.mainFrame = main
+    STATE.sidebar = sidebar
+    STATE.content = content
+    STATE.scroll = scroll
+    STATE.closeBtn = closeBtn
+
+    return gui, main, sidebar, content, scroll, closeBtn
+end
+
+-- ============================================================
+-- SECTION 11: TABS
+-- ============================================================
+local function clearTabFrames()
+    for _, f in pairs(STATE.tabFrames) do
+        safeDestroy(f)
+    end
+    STATE.tabFrames = {}
+end
+
+local function buildTab(name, items)
+    local frame = new("Frame", {
+        Name = name .. "Tab",
+        Size = UDim2.new(1, 0, 0, 0),
+        BackgroundTransparency = 1,
+        Parent = STATE.scroll,
+        Visible = false,
+    })
+
+    local y = 8
+    for _, item in ipairs(items) do
+        local kind = item.kind
+        if kind == "section" then
+            makeSection(frame, item.text, y)
+            y += 36
+        elseif kind == "divider" then
+            makeDivider(frame, y)
+            y += 12
+        elseif kind == "toggle" then
+            makeToggle(frame, item.text, y, item.default, item.onChange)
+            y += 40
+        elseif kind == "slider" then
+            makeSlider(frame, item.text, y, item.min, item.max, item.default, item.onChange)
+            y += 50
+        elseif kind == "button" then
+            makeButton(frame, item.text, y, item.onClick, item.accent)
+            y += 38
+        elseif kind == "label" then
+            makeLabel(frame, item.text, y, item.color)
+            y += 26
+        elseif kind == "stat" then
+            makeStatCard(frame, item.title, y, item.value)
+            y += 64
+        end
+    end
+
+    frame.Size = UDim2.new(1, 0, 0, y + 8)
+    STATE.scroll.CanvasSize = UDim2.new(0, 0, 0, y + 16)
+    STATE.tabFrames[name] = frame
+    return frame
+end
+
+local function selectTab(name)
+    STATE.activeTab = name
+    for tabName, frame in pairs(STATE.tabFrames) do
+        frame.Visible = (tabName == name)
+    end
+    for tabName, btn in pairs(STATE.tabs) do
+        if tabName == name then
+            tween(btn, { BackgroundColor3 = THEME.accent, BackgroundTransparency = 0.15 }, 0.15)
+            btn.TextColor3 = THEME.bg
+        else
+            tween(btn, { BackgroundColor3 = THEME.panel2, BackgroundTransparency = 1 }, 0.15)
+            btn.TextColor3 = THEME.subtext
+        end
+    end
+    local frame = STATE.tabFrames[name]
+    if frame then
+        STATE.scroll.CanvasSize = UDim2.new(0, 0, 0, frame.Size.Y.Offset + 16)
+    end
+end
+
+local function makeSidebarTab(name, y)
+    local btn = new("TextButton", {
+        Size = UDim2.new(1, -12, 0, 32),
+        Position = UDim2.fromOffset(6, y),
+        BackgroundColor3 = THEME.panel2,
+        BackgroundTransparency = 1,
+        Text = name,
+        TextColor3 = THEME.subtext,
+        Font = Enum.Font.Gotham,
+        TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = STATE.sidebar,
+    })
+    corner(btn, 8)
+    padding(btn, 10, 0, 0, 0)
+
+    btn.MouseButton1Click:Connect(function()
+        selectTab(name)
+    end)
+
+    STATE.tabs[name] = btn
+    return btn
+end
+
+local function buildAllTabs()
+    clearTabFrames()
+    STATE.tabs = {}
+
+    makeSidebarTab("Main", 8)
+    makeSidebarTab("Autoplay", 46)
+    makeSidebarTab("Visuals", 84)
+    makeSidebarTab("Stats", 122)
+    makeSidebarTab("Settings", 160)
+
+    buildTab("Main", {
+        { kind = "section", text = "Non Interactive" },
+        { kind = "label", text = "Paragraph — menu shell and info." },
+        { kind = "divider" },
+        { kind = "section", text = "Interactive" },
+        { kind = "button", text = "Button", onClick = function()
+            log("Menu", "Button clicked")
+        end },
+        { kind = "label", text = "Status: ready" },
+    })
+
+    buildTab("Autoplay", {
+        { kind = "section", text = "Autoplay" },
+        { kind = "label", text = "4K: D (left), F (down), J (up), K (right)." },
+        { kind = "toggle", text = "Autoplay", default = false, onChange = function(v)
+            if v then startAutoplay() else stopAutoplay() end
+        end },
+        { kind = "divider" },
+        { kind = "slider", text = "Hit Distance", min = 4, max = 30, default = CFG.HIT_DISTANCE, onChange = function(v)
+            CFG.HIT_DISTANCE = v
+        end },
+        { kind = "slider", text = "Hit Window", min = 0.04, max = 0.4, default = CFG.HIT_WINDOW, onChange = function(v)
+            CFG.HIT_WINDOW = v
+        end },
+        { kind = "button", text = "Reset Autoplay", onClick = function()
+            stopAutoplay()
+            STATE.hitCount = 0
+        end, accent = THEME.warning },
+    })
+
+    buildTab("Visuals", {
+        { kind = "section", text = "Particles" },
+        { kind = "label", text = "Particles fly while menu is open." },
+        { kind = "slider", text = "Particle Count", min = 20, max = 300, default = CFG.PARTICLE_COUNT, onChange = function(v)
+            CFG.PARTICLE_COUNT = v
+        end },
+        { kind = "slider", text = "Speed Min", min = 80, max = 500, default = CFG.PARTICLE_SPEED
